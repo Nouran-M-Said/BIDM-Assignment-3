@@ -1,6 +1,12 @@
-import streamlit as st
+
+from pathlib import Path
+
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+
+# ---------------- PAGE CONFIG ----------------
 
 st.set_page_config(
     page_title="Retail BI Dashboard",
@@ -8,241 +14,249 @@ st.set_page_config(
     layout="wide"
 )
 
-st.title("📊 Egypt Retail BI Dashboard")
-st.write("Interactive Business Intelligence Dashboard")
+# ---------------- CUSTOM THEME ----------------
 
+st.markdown("""
+<style>
+.stApp {
+    background-color: #F5F7FB;
+}
+[data-testid="stMetric"] {
+    background-color: white;
+    padding: 18px;
+    border-radius: 12px;
+    border: 1px solid #E5E7EB;
+}
+h1, h2, h3 {
+    color: #243B53;
+}
+</style>
+""", unsafe_allow_html=True)
 
-# Load cleaned data
+# ---------------- LOAD DATA ----------------
+
+BASE_DIR = Path(__file__).resolve().parent
+DATA_PATH = BASE_DIR / "data" / "retail_data_cleaned.csv"
+
 @st.cache_data
 def load_data():
-    return pd.read_csv(
-        "data/retail_data_cleaned.csv",
-        parse_dates=["Date"]
-    )
+    df = pd.read_csv(DATA_PATH, parse_dates=["Date"])
+    return df
 
+try:
+    df = load_data()
+except FileNotFoundError:
+    st.error("Dataset not found. Check data/retail_data_cleaned.csv")
+    st.stop()
 
-df = load_data()
+# ---------------- TITLE ----------------
 
-# Sidebar filters
-st.sidebar.header("Dashboard Filters")
+st.title("📊 Retail Business Intelligence Dashboard")
+st.markdown("### Executive Overview")
+st.caption("Interactive retail performance analysis")
+
+# ---------------- SIDEBAR FILTERS ----------------
+
+st.sidebar.title("Dashboard Filters")
 
 branches = st.sidebar.multiselect(
     "Select Branch",
-    df["Branch"].unique(),
-    default=list(df["Branch"].unique())
+    options=sorted(df["Branch"].dropna().unique()),
+    default=sorted(df["Branch"].dropna().unique())
 )
 
 categories = st.sidebar.multiselect(
     "Select Category",
-    df["Category"].unique(),
-    default=list(df["Category"].unique())
+    options=sorted(df["Category"].dropna().unique()),
+    default=sorted(df["Category"].dropna().unique())
 )
 
 channels = st.sidebar.multiselect(
     "Select Channel",
-    df["Channel"].unique(),
-    default=list(df["Channel"].unique())
+    options=sorted(df["Channel"].dropna().unique()),
+    default=sorted(df["Channel"].dropna().unique())
 )
 
-min_date = df["Date"].min().date()
-max_date = df["Date"].max().date()
+# ---------------- FILTER DATA ----------------
 
-date_range = st.sidebar.date_input(
-    "Select Date Range",
-    value=(min_date, max_date),
-    min_value=min_date,
-    max_value=max_date
-)
-
-# Apply filters
-filtered = df[
-    (df["Branch"].isin(branches)) &
-    (df["Category"].isin(categories)) &
-    (df["Channel"].isin(channels))
+filtered_df = df[
+    df["Branch"].isin(branches)
+    & df["Category"].isin(categories)
+    & df["Channel"].isin(channels)
 ].copy()
 
-if len(date_range) == 2:
-    start_date, end_date = date_range
-    filtered = filtered[
-        (filtered["Date"].dt.date >= start_date) &
-        (filtered["Date"].dt.date <= end_date)
-    ]
-
-if filtered.empty:
-    st.warning("No data available for the selected filters.")
+if filtered_df.empty:
+    st.warning("No data available for the selected filters. Please change your selection.")
     st.stop()
 
-# Monthly data (used for the KPI delta and the trend chart)
-filtered["Month"] = filtered["Date"].dt.to_period("M").astype(str)
-monthly_data = (
-    filtered.groupby("Month", as_index=False)["Revenue_EGP"].sum()
+# ---------------- KPI CALCULATIONS ----------------
+
+total_revenue = filtered_df["Revenue_EGP"].sum()
+total_units = filtered_df["Units_Sold"].sum()
+average_rating = filtered_df["Customer_Rating"].mean()
+total_marketing = filtered_df["Marketing_Spend_EGP"].sum()
+
+previous_revenue = df["Revenue_EGP"].sum()
+
+revenue_delta = (
+    (total_revenue - previous_revenue) / previous_revenue * 100
+    if previous_revenue != 0 else 0
 )
 
-# KPIs
-total_revenue = filtered["Revenue_EGP"].sum()
-total_units = filtered["Units_Sold"].sum()
-average_rating = filtered["Customer_Rating"].mean()
-total_marketing = filtered["Marketing_Spend_EGP"].sum()
+# ---------------- KPI CARDS ----------------
 
-# KPI delta: last month vs previous month
-revenue_delta = None
-if len(monthly_data) >= 2:
-    last_m = monthly_data["Revenue_EGP"].iloc[-1]
-    prev_m = monthly_data["Revenue_EGP"].iloc[-2]
-    if prev_m != 0:
-        revenue_delta = f"{(last_m - prev_m) / prev_m * 100:+.1f}% vs prev month"
+st.subheader("Key Performance Indicators")
 
-st.subheader("Business Performance")
+col1, col2, col3, col4 = st.columns(4)
 
-c1, c2, c3, c4 = st.columns(4)
+col1.metric(
+    "Total Revenue",
+    f"{total_revenue:,.0f} EGP",
+    f"{revenue_delta:.1f}% vs all data"
+)
 
-c1.metric("Total Revenue", f"{total_revenue:,.0f} EGP", revenue_delta)
-c2.metric("Units Sold", f"{total_units:,}")
-c3.metric(
+col2.metric(
+    "Units Sold",
+    f"{total_units:,.0f}"
+)
+
+col3.metric(
     "Average Rating",
-    f"{average_rating:.2f} / 5",
-    f"{average_rating - 4.0:+.2f} vs target 4.0"
-)
-c4.metric("Marketing Spend", f"{total_marketing:,.0f} EGP")
-
-# Automated insight
-top_branch = (
-    filtered.groupby("Branch")["Revenue_EGP"].sum()
-    .sort_values(ascending=False)
-)
-st.info(
-    f"🏆 **{top_branch.index[0]}** leads with "
-    f"{top_branch.iloc[0] / total_revenue:.0%} of revenue "
-    f"in the selected period."
+    f"{average_rating:.2f} / 5"
 )
 
-# Download filtered data
-st.download_button(
-    "⬇️ Download filtered data (CSV)",
-    filtered.to_csv(index=False).encode("utf-8"),
-    "filtered_retail_data.csv",
-    "text/csv"
+col4.metric(
+    "Marketing Spend",
+    f"{total_marketing:,.0f} EGP"
 )
 
 st.divider()
 
-# Charts
-st.subheader("Revenue Analysis")
+# ---------------- AUTOMATED INSIGHTS ----------------
 
-col1, col2 = st.columns(2)
+st.subheader("💡 Automated Business Insights")
 
-with col1:
-    branch_data = (
-        filtered.groupby("Branch", as_index=False)["Revenue_EGP"].sum()
-    )
-    fig1 = px.bar(
-        branch_data,
-        x="Branch",
-        y="Revenue_EGP",
-        title="Revenue by Branch",
-        color="Branch"
-    )
-    st.plotly_chart(fig1, use_container_width=True)
-
-with col2:
-    category_data = (
-        filtered.groupby("Category", as_index=False)["Revenue_EGP"].sum()
-    )
-    fig2 = px.pie(
-        category_data,
-        names="Category",
-        values="Revenue_EGP",
-        title="Revenue by Category"
-    )
-    st.plotly_chart(fig2, use_container_width=True)
-
-fig3 = px.line(
-    monthly_data,
-    x="Month",
-    y="Revenue_EGP",
-    title="Monthly Revenue Trend",
-    markers=True
+top_branch = (
+    filtered_df.groupby("Branch")["Revenue_EGP"]
+    .sum()
+    .idxmax()
 )
-st.plotly_chart(fig3, use_container_width=True)
 
-# Relationship chart
-fig4 = px.scatter(
-    filtered,
+top_category = (
+    filtered_df.groupby("Category")["Revenue_EGP"]
+    .sum()
+    .idxmax()
+)
+
+best_channel = (
+    filtered_df.groupby("Channel")["Revenue_EGP"]
+    .sum()
+    .idxmax()
+)
+
+st.info(
+    f"Your best-performing branch is {top_branch}. "
+    f"The highest-revenue category is {top_category}, "
+    f"and the strongest sales channel is {best_channel}."
+)
+
+st.markdown("**Business Recommendations:**")
+st.write(f"1. Analyze the successful strategies used by the {top_branch} branch.")
+st.write(f"2. Consider increasing promotion for the {top_category} category.")
+st.write(f"3. Study the performance of the {best_channel} channel before allocating marketing budget.")
+
+# ---------------- VISUAL 1: TREND ----------------
+
+st.subheader("1. Revenue Trend Over Time")
+
+monthly_revenue = (
+    filtered_df.set_index("Date")
+    .resample("ME")["Revenue_EGP"]
+    .sum()
+    .reset_index()
+)
+
+fig1 = px.line(
+    monthly_revenue,
+    x="Date",
+    y="Revenue_EGP",
+    markers=True,
+    title="Monthly Revenue Trend"
+)
+
+st.plotly_chart(fig1, use_container_width=True)
+
+# ---------------- VISUAL 2: COMPARISON ----------------
+
+st.subheader("2. Revenue by Branch")
+
+branch_revenue = (
+    filtered_df.groupby("Branch", as_index=False)["Revenue_EGP"]
+    .sum()
+)
+
+fig2 = px.bar(
+    branch_revenue,
+    x="Branch",
+    y="Revenue_EGP",
+    color="Branch",
+    title="Branch Performance Comparison"
+)
+
+st.plotly_chart(fig2, use_container_width=True)
+
+# ---------------- VISUAL 3: RELATIONSHIP ----------------
+
+st.subheader("3. Marketing Spend vs Revenue")
+
+fig3 = px.scatter(
+    filtered_df,
     x="Marketing_Spend_EGP",
     y="Revenue_EGP",
-    color="Category",
-    title="Marketing Spend vs Revenue"
+    color="Branch",
+    size="Units_Sold",
+    hover_data=["Category", "Channel"],
+    title="Marketing Spend and Revenue Relationship"
 )
+
+st.plotly_chart(fig3, use_container_width=True)
+
+# ---------------- VISUAL 4: CATEGORY ----------------
+
+st.subheader("4. Revenue Distribution by Category")
+
+category_revenue = (
+    filtered_df.groupby("Category", as_index=False)["Revenue_EGP"]
+    .sum()
+)
+
+fig4 = px.pie(
+    category_revenue,
+    names="Category",
+    values="Revenue_EGP",
+    title="Revenue Share by Category"
+)
+
 st.plotly_chart(fig4, use_container_width=True)
 
-st.divider()
+# ---------------- FILTERED DATA ----------------
 
-# OLAP Operations
-st.header("OLAP Operations")
-st.caption("These operations run on the full dataset (not affected by the sidebar filters).")
+st.subheader("Filtered Dataset")
 
-operation = st.selectbox(
-    "Choose OLAP Operation",
-    ["Slice", "Dice", "Roll-Up", "Drill-Down", "Pivot"]
+st.dataframe(filtered_df, use_container_width=True)
+
+# ---------------- CSV DOWNLOAD ----------------
+
+csv_data = filtered_df.to_csv(index=False).encode("utf-8-sig")
+
+st.download_button(
+    label="📥 Download Filtered Data as CSV",
+    data=csv_data,
+    file_name="filtered_retail_data.csv",
+    mime="text/csv"
 )
 
-if operation == "Slice":
-    selected_branch = st.selectbox("Choose Branch", df["Branch"].unique())
-    result = df[df["Branch"] == selected_branch]
-    st.write("Slice: Data for one selected branch")
-
-elif operation == "Dice":
-    selected_branches = st.multiselect(
-        "Choose Branches",
-        df["Branch"].unique(),
-        default=list(df["Branch"].unique())[:2]
-    )
-    selected_categories = st.multiselect(
-        "Choose Categories",
-        df["Category"].unique(),
-        default=list(df["Category"].unique())[:2]
-    )
-    result = df[
-        df["Branch"].isin(selected_branches) &
-        df["Category"].isin(selected_categories)
-    ]
-    st.write("Dice: Data filtered by multiple dimensions")
-
-elif operation == "Roll-Up":
-    result = df.groupby("Branch", as_index=False)["Revenue_EGP"].sum()
-    st.write("Roll-Up: Total revenue summarized by branch")
-
-elif operation == "Drill-Down":
-    drill_data = df.copy()
-    drill_data["Year"] = drill_data["Date"].dt.year
-    drill_data["Month"] = drill_data["Date"].dt.month
-
-    level = st.selectbox("Choose Detail Level", ["Year", "Month"])
-
-    if level == "Year":
-        result = drill_data.groupby("Year", as_index=False)["Revenue_EGP"].sum()
-    else:
-        result = drill_data.groupby(
-            ["Year", "Month"], as_index=False
-        )["Revenue_EGP"].sum()
-
-    st.write("Drill-Down: View revenue at a more detailed time level")
-
-else:
-    result = pd.pivot_table(
-        df,
-        values="Revenue_EGP",
-        index="Branch",
-        columns="Category",
-        aggfunc="sum",
-        fill_value=0
-    )
-    st.write("Pivot: Compare branches and categories in a cross-tab")
-
-st.dataframe(result, use_container_width=True)
+# ---------------- FOOTER ----------------
 
 st.divider()
-
-# Raw data
-with st.expander("View Filtered Dataset"):
-    st.dataframe(filtered, use_container_width=True)
+st.caption("Retail BI Dashboard | Business Intelligence Assignment 3")
